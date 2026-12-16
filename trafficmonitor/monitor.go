@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"sync"
@@ -14,6 +15,7 @@ import (
 type connectionCounter struct {
 	upload   int64
 	download int64
+	lastSeen uint64
 }
 
 type bucketKey struct {
@@ -30,12 +32,13 @@ type bucketKey struct {
 }
 
 type aggregateBucket struct {
-	upload      int64
-	download    int64
-	country     string
-	asn         string
-	nodeRegion  string
-	connections map[string]struct{}
+	upload     int64
+	download   int64
+	country    string
+	asn        string
+	nodeRegion string
+	firstID    string
+	otherIDs   map[string]struct{}
 }
 
 // Monitor 将采样、分钟聚合、SQLite 查询和内置 Web 隐藏在一个小接口后。
@@ -54,9 +57,11 @@ type Monitor struct {
 	closeOnce sync.Once
 	closeErr  error
 
-	initialized        bool
+	sampleID           uint64
 	previous           map[string]connectionCounter
+	peakConnections    int
 	buckets            map[bucketKey]*aggregateBucket
+	oldestMinute       int64
 	lastCleanup        time.Time
 	lastCleanupAttempt time.Time
 }
@@ -202,14 +207,13 @@ func (m *Monitor) sample(ctx context.Context, now time.Time) {
 		m.logger.Error("写入分钟流量聚合失败", "error", err)
 	}
 
-	connections := m.source.Snapshot()
-	current := make(map[string]connectionCounter, len(connections))
-	for _, connection := range connections {
-		counter := connectionCounter{upload: connection.UploadTotal, download: connection.DownloadTotal}
-		current[connection.ID] = counter
+	m.sampleID++
+	m.source.Range(func(connection Connection) {
+		counter := connectionCounter{upload: connection.UploadTotal, download: connection.DownloadTotal, lastSeen: m.sampleID}
 		previous, existed := m.previous[connection.ID]
-		if !m.initialized {
-			continue
+		m.previous[connection.ID] = counter
+		if m.sampleID == 1 {
+			return
 		}
 
 		uploadDelta := counter.upload
@@ -225,14 +229,24 @@ func (m *Monitor) sample(ctx context.Context, now time.Time) {
 			}
 		}
 		if uploadDelta == 0 && downloadDelta == 0 {
-			continue
+			return
 		}
 
 		m.addToBucket(minute, connection, uploadDelta, downloadDelta)
+	})
+	// 删除失效连接，连接数大幅回落后释放峰值时的表空间。
+	m.peakConnections = max(m.peakConnections, len(m.previous))
+	for id, counter := range m.previous {
+		if counter.lastSeen != m.sampleID {
+			delete(m.previous, id)
+		}
 	}
-
-	m.initialized = true
-	m.previous = current
+	if len(m.previous)*4 < m.peakConnections {
+		m.peakConnections = len(m.previous)
+		active := make(map[string]connectionCounter, m.peakConnections)
+		maps.Copy(active, m.previous)
+		m.previous = active
+	}
 
 	cleanupDue := m.lastCleanup.IsZero() || now.Sub(m.lastCleanup) >= 24*time.Hour
 	retryReady := m.lastCleanupAttempt.IsZero() || now.Sub(m.lastCleanupAttempt) >= time.Hour
@@ -259,8 +273,17 @@ func (m *Monitor) addToBucket(minute int64, connection Connection, upload, downl
 	}
 	bucket := m.buckets[key]
 	if bucket == nil {
-		bucket = &aggregateBucket{connections: make(map[string]struct{})}
+		if len(m.buckets) == 0 || minute < m.oldestMinute {
+			m.oldestMinute = minute
+		}
+		bucket = &aggregateBucket{firstID: connection.ID}
 		m.buckets[key] = bucket
+	} else if connection.ID != bucket.firstID {
+		// 只有同一组出现第二个连接时才需要去重表。
+		if bucket.otherIDs == nil {
+			bucket.otherIDs = make(map[string]struct{})
+		}
+		bucket.otherIDs[connection.ID] = struct{}{}
 	}
 	bucket.upload += upload
 	bucket.download += download
@@ -270,37 +293,57 @@ func (m *Monitor) addToBucket(minute int64, connection Connection, upload, downl
 	if connection.ASN != "" {
 		bucket.asn = connection.ASN
 	}
-	nodeRegion := connection.NodeRegion
-	if connection.Route == RouteDirect || connection.Route == RouteReject || nodeRegion == "" {
-		nodeRegion = NodeRegionForRoute(connection.Node, connection.Route)
-	}
-	if nodeRegion != "" {
-		bucket.nodeRegion = nodeRegion
-	}
-	bucket.connections[connection.ID] = struct{}{}
+	bucket.nodeRegion = connection.NodeRegion
 }
 
 func (m *Monitor) flushBuckets(ctx context.Context, beforeMinute int64) error {
-	var rows []minuteBucket
-	var keys []bucketKey
-	for key, bucket := range m.buckets {
-		if beforeMinute != 0 && key.minute >= beforeMinute {
-			continue
-		}
-		rows = append(rows, minuteBucket{
-			Minute: key.minute, Domain: key.domain, DestinationIP: key.destinationIP,
-			Country: bucket.country, ASN: bucket.asn, Node: key.node, NodeRegion: bucket.nodeRegion, ProxyChain: key.proxyChain,
-			Rule: key.rule, RulePayload: key.rulePayload, Network: key.network, Process: key.process,
-			Route: key.route, UploadBytes: bucket.upload, DownloadBytes: bucket.download,
-			ConnectionCount: int64(len(bucket.connections)),
-		})
-		keys = append(keys, key)
+	if len(m.buckets) == 0 || (beforeMinute != 0 && m.oldestMinute >= beforeMinute) {
+		return nil
 	}
-	if err := m.store.upsertBuckets(ctx, rows); err != nil {
+
+	// 在同一事务中逐行写入，提交成功前保留所有分组，以便失败后重试。
+	written := 0
+	err := m.store.upsertBuckets(ctx, func(yield func(minuteBucket) bool) {
+		for key, bucket := range m.buckets {
+			if beforeMinute != 0 && key.minute >= beforeMinute {
+				continue
+			}
+			if !yield(bucket.row(key)) {
+				return
+			}
+			written++
+		}
+	})
+	if err != nil {
 		return err
 	}
-	for _, key := range keys {
-		delete(m.buckets, key)
+	if written == len(m.buckets) {
+		m.buckets = make(map[bucketKey]*aggregateBucket)
+		return nil
+	}
+
+	// 仅重试跨分钟的积压数据时，才需要保留尚未结束的分钟。
+	for key := range m.buckets {
+		if key.minute < beforeMinute {
+			delete(m.buckets, key)
+		} else if m.oldestMinute < beforeMinute || key.minute < m.oldestMinute {
+			m.oldestMinute = key.minute
+		}
 	}
 	return nil
+}
+
+func (bucket *aggregateBucket) row(key bucketKey) minuteBucket {
+	// 节点和路由都是分组键，写入时只需推断一次地区。
+	region := bucket.nodeRegion
+	if region == "" || key.route == RouteDirect || key.route == RouteReject {
+		region = NodeRegionForRoute(key.node, key.route)
+	}
+	return minuteBucket{
+		Minute: key.minute, Domain: key.domain, DestinationIP: key.destinationIP,
+		Country: bucket.country, ASN: bucket.asn, Node: key.node, NodeRegion: region, ProxyChain: key.proxyChain,
+		Rule: key.rule, RulePayload: key.rulePayload, Network: key.network, Process: key.process,
+		Route: key.route, UploadBytes: bucket.upload, DownloadBytes: bucket.download,
+		ConnectionCount: int64(1 + len(bucket.otherIDs)),
+	}
 }

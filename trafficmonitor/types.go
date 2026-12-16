@@ -32,8 +32,9 @@ type Connection struct {
 	DownloadTotal int64
 }
 
+// Source 每轮同步遍历当前连接，每个 ID 最多访问一次。
 type Source interface {
-	Snapshot() []Connection
+	Range(visit func(Connection))
 }
 
 type Options struct {

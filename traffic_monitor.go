@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -21,18 +22,21 @@ type trafficProxyRouteTable map[string]trafficmonitor.Route
 
 var trafficProxyRoutes atomic.Pointer[trafficProxyRouteTable]
 
-type mihomoTrafficSource struct{}
+type mihomoTrafficSource struct {
+	manager *statistic.Manager
+}
 
-func (mihomoTrafficSource) Snapshot() []trafficmonitor.Connection {
-	manager := statistic.DefaultManager
-	if manager == nil {
-		return nil
+func (s mihomoTrafficSource) Range(visit func(trafficmonitor.Connection)) {
+	if s.manager == nil {
+		return
 	}
-	snapshot := manager.Snapshot()
-	connections := make([]trafficmonitor.Connection, 0, len(snapshot.Connections))
-	for _, tracker := range snapshot.Connections {
+	// 同一轮中相邻连接常共享代理链或 GeoIP 标签，仅保留上一组格式化结果。
+	var lastChain, lastLabels []string
+	var chain, country string
+	s.manager.Range(func(c statistic.Tracker) bool {
+		tracker := c.Info()
 		if tracker == nil || tracker.Metadata == nil {
-			continue
+			return true
 		}
 		metadata := tracker.Metadata
 		domain := metadata.Host
@@ -44,32 +48,33 @@ func (mihomoTrafficSource) Snapshot() []trafficmonitor.Connection {
 		if metadata.DstIP.IsValid() {
 			destinationIP = metadata.DstIP.String()
 		}
-		geoIPLabels := normalizeGeoIPLabels(metadata.DstGeoIP)
-		chain := append([]string(nil), tracker.Chain...)
-		node := ""
-		if len(chain) > 0 {
-			node = chain[0]
+		node := tracker.Chain.Last()
+		if !slices.Equal(lastChain, tracker.Chain) {
+			lastChain = tracker.Chain
+			chain = displayProxyChain(lastChain)
 		}
-		route := classifyRoute(node)
-		connections = append(connections, trafficmonitor.Connection{
+		if !slices.Equal(lastLabels, metadata.DstGeoIP) {
+			lastLabels = metadata.DstGeoIP
+			country = normalizeGeoIPLabels(lastLabels)
+		}
+		visit(trafficmonitor.Connection{
 			ID:            tracker.UUID.String(),
 			Domain:        domain,
 			DestinationIP: destinationIP,
-			Country:       geoIPLabels,
+			Country:       country,
 			ASN:           metadata.DstIPASN,
 			Node:          node,
-			NodeRegion:    trafficmonitor.NodeRegionForRoute(node, route),
-			ProxyChain:    displayProxyChain(chain),
+			ProxyChain:    chain,
 			Rule:          tracker.Rule,
 			RulePayload:   tracker.RulePayload,
 			Network:       metadata.NetWork.String(),
 			Process:       metadata.Process,
-			Route:         route,
+			Route:         classifyRoute(node),
 			UploadTotal:   tracker.UploadTotal.Load(),
 			DownloadTotal: tracker.DownloadTotal.Load(),
 		})
-	}
-	return connections
+		return true
+	})
 }
 
 func startTrafficMonitor() error {
@@ -86,7 +91,7 @@ func startTrafficMonitor() error {
 		SampleInterval: time.Second,
 		Retention:      30 * 24 * time.Hour,
 		Logger:         MLog,
-	}, mihomoTrafficSource{})
+	}, mihomoTrafficSource{manager: statistic.DefaultManager})
 	if err != nil {
 		return err
 	}
@@ -109,14 +114,25 @@ func stopTrafficMonitor() error {
 }
 
 func displayProxyChain(chain []string) string {
-	if len(chain) == 0 {
+	switch len(chain) {
+	case 0:
 		return ""
+	case 1:
+		return chain[0]
 	}
-	display := append([]string(nil), chain...)
-	for left, right := 0, len(display)-1; left < right; left, right = left+1, right-1 {
-		display[left], display[right] = display[right], display[left]
+	const separator = " → "
+	size := (len(chain) - 1) * len(separator)
+	for _, name := range chain {
+		size += len(name)
 	}
-	return strings.Join(display, " → ")
+	var display strings.Builder
+	display.Grow(size)
+	display.WriteString(chain[len(chain)-1])
+	for i := len(chain) - 2; i >= 0; i-- {
+		display.WriteString(separator)
+		display.WriteString(chain[i])
+	}
+	return display.String()
 }
 
 func classifyRoute(node string) trafficmonitor.Route {
@@ -162,6 +178,12 @@ func routeForAdapterType(adapterType C.AdapterType) (trafficmonitor.Route, bool)
 // matching. Normalize the observed labels so case and ordering do not split
 // the same label set into separate report groups.
 func normalizeGeoIPLabels(labels []string) string {
+	switch len(labels) {
+	case 0:
+		return ""
+	case 1:
+		return strings.ToUpper(strings.TrimSpace(labels[0]))
+	}
 	unique := make(map[string]struct{}, len(labels))
 	for _, label := range labels {
 		label = strings.ToUpper(strings.TrimSpace(label))

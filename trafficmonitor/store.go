@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"iter"
 	"strings"
 	"time"
 
@@ -260,10 +261,7 @@ func (s *store) ensureColumn(table, column, definition string) error {
 	return err
 }
 
-func (s *store) upsertBuckets(ctx context.Context, buckets []minuteBucket) error {
-	if len(buckets) == 0 {
-		return nil
-	}
+func (s *store) upsertBuckets(ctx context.Context, buckets iter.Seq[minuteBucket]) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -287,7 +285,7 @@ func (s *store) upsertBuckets(ctx context.Context, buckets []minuteBucket) error
 	}
 	defer statement.Close()
 
-	for _, bucket := range buckets {
+	for bucket := range buckets {
 		if _, err := statement.ExecContext(ctx,
 			bucket.Minute, bucket.Domain, bucket.DestinationIP, bucket.Country, bucket.ASN, bucket.Node, bucket.NodeRegion, bucket.ProxyChain,
 			bucket.Rule, bucket.RulePayload, bucket.Network, bucket.Process, bucket.Route,

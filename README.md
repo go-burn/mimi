@@ -132,6 +132,7 @@ const subscriptions = {
 
 - 打开托盘菜单（macOS 左击，Windows 右击），勾选 `全局模式` 后，下次打开菜单可在 `GLOBAL` 组里选择节点或策略组。取消勾选切回规则模式，可在各代理组里选择节点。
 - 托盘开关即时生效。重新加载配置或重启时，Mihomo 按 `config.js` 中的 `mode` 启动相应模式。
+- 在 macOS 和 Windows 上，执行 `更新订阅` 后，重新打开托盘菜单即可看到最新节点。
 
 #### 5️⃣ 查看历史流量并优化 DIRECT 规则
 
@@ -231,6 +232,14 @@ graph TB
 ```
 
 ### 开发规范
+
+流量采集通过 `trafficmonitor.Source.Range` 同步逐条读取连接，每轮每个连接 ID 只访问一次。首次采样建立基线，之后按增量聚合。每分钟在一个 SQLite 事务中逐行写入已结束的分钟分组，提交成功后释放对应分组，写入失败则保留数据供下次采样重试。
+
+下面的基准分别测量 1,000 个节点的托盘菜单数据准备、1,000 条连接的采集与持续采样，以及 1,000 个分组的创建与写库。菜单基准不启用重命名脚本，也不创建原生控件。采集基准使用相同的代理链和 GeoIP 标签，写库基准使用内存数据库。`B/op` 表示每次操作的 Go 内存分配量，进程常驻内存需单独测量。
+
+```bash
+go test . ./trafficmonitor -run '^$' -bench 'Benchmark(ProxyMenu|TrafficSource|Sample|NewBuckets|FlushBuckets)$' -benchmem
+```
 
 #### 代码风格
 

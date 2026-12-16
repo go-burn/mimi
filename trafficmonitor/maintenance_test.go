@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestCleanupDeletesExpiredRowsAndReclaimsPages(t *testing.T) {
 		Node: "test-node", Rule: "Domain", Network: "tcp", Process: "test", Route: RouteProxy,
 		UploadBytes: 1024, DownloadBytes: 4096, ConnectionCount: 1,
 	})
-	if err := database.upsertBuckets(context.Background(), buckets); err != nil {
+	if err := database.upsertBuckets(context.Background(), slices.Values(buckets)); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.checkpointWAL(context.Background()); err != nil {
@@ -116,7 +117,7 @@ func TestCleanupContinuesReclaimingBeyondDailyPageBudget(t *testing.T) {
 		Node: "test-node", Rule: "Domain", Network: "tcp", Process: "test", Route: RouteProxy,
 		UploadBytes: 1024, DownloadBytes: 4096, ConnectionCount: 1,
 	})
-	if err := database.upsertBuckets(context.Background(), buckets); err != nil {
+	if err := database.upsertBuckets(context.Background(), slices.Values(buckets)); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.checkpointWAL(context.Background()); err != nil {
