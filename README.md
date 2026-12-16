@@ -169,6 +169,8 @@ function main(params) {
 
 完整配置示例请参考项目根目录的 `config.js` 文件。
 
+Mimi 在执行 `config.js` 后，会为 HTTP 类型的 `proxy-providers` 补上 `User-Agent`，格式为 `mihomo/<内核版本>`，例如 `mihomo/1.19.35`。版本随内置 Mihomo 更新。若已设置订阅的 `header["User-Agent"]` 或全局 `global-ua`，Mimi 会保留你的设置。已有脚本若写死了版本号，删除对应的 `User-Agent` 即可使用默认值。
+
 </details>
 
 <details>

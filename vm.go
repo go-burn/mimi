@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	appConfig "mimi/config"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/dop251/goja"
 )
@@ -204,7 +206,39 @@ func (vm *OverwriteVm) Main(params map[string]interface{}) (map[string]interface
 		return nil, fmt.Errorf("JavaScript 返回值不是对象类型")
 	}
 
+	setDefaultSubscriptionUA(finalMap)
 	return finalMap, nil
+}
+
+// 只补齐 HTTP 订阅的 UA，保留脚本指定的全局和单订阅设置。
+func setDefaultSubscriptionUA(config map[string]any) {
+	version := strings.TrimPrefix(MihomoVersion, "v")
+	if _, custom := config["global-ua"]; custom || version == "" || version == "unknown" {
+		return
+	}
+
+	providers, _ := config["proxy-providers"].(map[string]any)
+subscriptions:
+	for _, value := range providers {
+		provider, _ := value.(map[string]any)
+		if provider["type"] != "http" {
+			continue
+		}
+		header, ok := provider["header"].(map[string]any)
+		if !ok && provider["header"] != nil {
+			continue
+		}
+		for key := range header {
+			if strings.EqualFold(key, "User-Agent") {
+				continue subscriptions
+			}
+		}
+
+		// 脚本可能在订阅和规则之间复用同一个 header 对象。
+		merged := map[string]any{"User-Agent": []string{"mihomo/" + version}}
+		maps.Copy(merged, header)
+		provider["header"] = merged
+	}
 }
 
 func (vm *OverwriteVm) Proxies() ([]interface{}, error) {
