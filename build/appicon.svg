@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 128 128">
+  <defs>
+    <path id="plate" d="M43 12 H85
+      C96.25 12 102 13.2 107.55 18 C114 23.65 116 30.2 116 43 V85 C116 97.8 114 104.35 107.55 110 C102 114.8 96.25 116 85 116 H43
+      C31.75 116 26 114.8 20.45 110 C14 104.35 12 97.8 12 85 V43 C12 30.2 14 23.65 20.45 18 C26 13.2 31.75 12 43 12Z"/>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#242332"/>
+      <stop offset="0.6" stop-color="#13131e"/>
+      <stop offset="1" stop-color="#090910"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.62"/>
+      <stop offset="0.17" stop-color="#ffffff" stop-opacity="0.09"/>
+      <stop offset="0.67" stop-color="#ffffff" stop-opacity="0.02"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.25"/>
+    </linearGradient>
+    <filter id="shadow" x="-40%" y="-40%" width="180%" height="190%">
+      <feGaussianBlur stdDeviation="1.65"/>
+    </filter>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffdf8e"/>
+      <stop offset="0.32" stop-color="#ffab50"/>
+      <stop offset="0.74" stop-color="#ff5b2c"/>
+      <stop offset="1" stop-color="#ef2e32"/>
+    </linearGradient>
+    <linearGradient id="eye" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffeeaa"/>
+      <stop offset="1" stop-color="#ff9038"/>
+    </linearGradient>
+    <path id="eyes" d="M42 73 Q51 73 57 82 Q45 84 42 73Z M86 73 Q77 73 71 82 Q83 84 86 73Z"/>
+    <path id="sunset" d="M29 85 A39 39 0 1 1 99 85
+      Q99 65 95 48 Q94 44 91 47 Q82 53 77 59 Q64 56 51 59
+      Q46 53 37 47 Q34 44 33 48 Q29 65 29 85Z"/>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+    <g id="tray">
+      <rect width="128" height="128" fill="transparent"/>
+      <path fill-rule="evenodd" d="M10 73 Q10 51 18 23 Q19 18 24 21 L46 39 Q64 35 82 39 L104 21
+        Q109 18 110 23 Q118 51 118 73 Q118 108 64 108 Q10 108 10 73Z
+        M28 58 Q44 58 54 75 Q34 80 28 58Z M100 58 Q84 58 74 75 Q94 80 100 58Z"/>
+    </g>
+    <use xlink:href="#tray" fill="#15171a" id="light"/>
+    <use xlink:href="#tray" fill="#fff" id="dark"/>
+  </defs>
+
+  <use xlink:href="#plate" fill="#070b16" opacity=".23" transform="translate(0 1.5)" filter="url(#shadow)"/>
+  <use xlink:href="#plate" fill="url(#base)" stroke="#101119" stroke-width=".6"/>
+  <use xlink:href="#plate" fill="none" stroke="url(#rim)" stroke-width=".78" transform="translate(.54 .54) scale(.99156)"/>
+  <use xlink:href="#sunset" fill="#ff6a26" filter="url(#glow)" opacity=".24"/>
+  <use xlink:href="#sunset" fill="url(#sun)"/>
+  <use xlink:href="#eyes" fill="url(#eye)"/>
+</svg>

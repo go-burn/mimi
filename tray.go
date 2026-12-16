@@ -12,7 +12,7 @@ var systemTray *application.SystemTray
 //go:embed build/appicon.png
 var Icon []byte
 
-//go:embed build/darwin/icons.icns
+//go:embed build/darwin/tray.png
 var macTemplateIcon []byte
 
 //go:embed build/icon-dark.png
@@ -34,10 +34,13 @@ func newTray() *application.SystemTray {
 			})
 		}
 
-		if runtime.GOOS == "darwin" {
+		switch runtime.GOOS {
+		case "darwin":
 			systemTray.SetTemplateIcon(macTemplateIcon)
-		} else {
+		case "windows":
+			systemTray.SetIcon(iconLight)
 			systemTray.SetDarkModeIcon(iconDark)
+		default:
 			systemTray.SetIcon(Icon)
 		}
 

@@ -60,6 +60,17 @@ tasks:
     cmds:
       - wails3 generate bindings -f '{{.BUILD_FLAGS}}' -clean=true -ts
 
+  render:icons:
+    summary: Render the application and tray icons from SVG with librsvg
+    dir: build
+    cmds:
+      - rsvg-convert appicon.svg -o appicon.png
+      - rsvg-convert -i light -w 64 appicon.svg -o icon-light.png
+      - rsvg-convert -i dark -w 64 appicon.svg -o icon-dark.png
+      # Center the 19 pt template in the 22 pt macOS status item at 2x.
+      - rsvg-convert -i light -w 38 --page-width 44 --page-height 44 --left 3 --top 3 appicon.svg -o darwin/tray.png
+      - task: generate:icons
+
   generate:icons:
     summary: Generates Windows `.ico` and Mac `.icns` files from an image
     dir: build

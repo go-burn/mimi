@@ -241,6 +241,12 @@ graph TB
 go test . ./trafficmonitor -run '^$' -bench 'Benchmark(ProxyMenu|TrafficSource|Sample|NewBuckets|FlushBuckets)$' -benchmem
 ```
 
+#### 更新图标
+
+编辑 [build/appicon.svg](build/appicon.svg) 后，在项目根目录运行 `wails3 task common:render:icons`，用 librsvg 的 `rsvg-convert` 生成应用和托盘 PNG，再由 Wails 生成 ICNS 和 ICO。日常构建可直接使用已提交的 PNG。
+
+macOS 菜单栏使用独立的单色模板，由系统着色。模板在 22 点画布内居中放置 19 点图标，保留原有点击区域。Windows 根据系统主题切换深浅两版，Linux 沿用彩色应用图标。
+
 #### 代码风格
 
 ```bash
