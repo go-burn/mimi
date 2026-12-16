@@ -1,27 +1,18 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 
-	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/tunnel"
 )
 
-type ProxyGroup interface {
-	MarshalJSON() ([]byte, error)
-	URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (mp map[string]uint16, err error)
-}
-
 type ProxyGroupInfo struct {
-	Name         string   `json:"name"`
-	All          []string `json:"all"`
-	Hidden       bool     `json:"hidden"`
-	Now          string   `json:"now,omitempty"`
-	URLTest      func(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (mp map[string]uint16, err error)
-	ProxyAdapter constant.ProxyAdapter
+	Name         string
+	All          []string
+	Now          string
+	ProxyAdapter outboundgroup.ProxyGroup
 }
 
 func getProxyGroups(proxies map[string]constant.Proxy, mode tunnel.TunnelMode) []*ProxyGroupInfo {
@@ -34,7 +25,7 @@ func getProxyGroups(proxies map[string]constant.Proxy, mode tunnel.TunnelMode) [
 		groups = append(groups, global)
 	}
 	for _, name := range global.All {
-		if group := readProxyGroup(proxies[name]); group != nil && !group.Hidden {
+		if group := readProxyGroup(proxies[name]); group != nil && !group.ProxyAdapter.Hidden() {
 			groups = append(groups, group)
 		}
 	}
@@ -45,30 +36,24 @@ func readProxyGroup(proxy constant.Proxy) *ProxyGroupInfo {
 	if proxy == nil {
 		return nil
 	}
-	proxyAdapter := proxy.Adapter()
-	group, ok := proxyAdapter.(ProxyGroup)
+	group, ok := proxy.Adapter().(outboundgroup.ProxyGroup)
 	if !ok {
 		return nil
 	}
-	data, err := group.MarshalJSON()
-	if err != nil {
-		return nil
+	children := group.Proxies()
+	names := make([]string, len(children))
+	for i, child := range children {
+		names[i] = child.Name()
 	}
-	var info ProxyGroupInfo
-	if err := json.Unmarshal(data, &info); err != nil {
-		return nil
-	}
-	info.Name = proxy.Name()
-	info.URLTest = group.URLTest
-	info.ProxyAdapter = proxyAdapter
-	return &info
+	return &ProxyGroupInfo{Name: proxy.Name(), All: names, Now: group.Now(), ProxyAdapter: group}
 }
 
 type AllProxyMap map[string]constant.Proxy
 
 func getAllProxy() AllProxyMap {
-	allProxies := make(AllProxyMap)
-	for name, proxy := range tunnel.Proxies() {
+	proxies := tunnel.Proxies()
+	allProxies := make(AllProxyMap, len(proxies))
+	for name, proxy := range proxies {
 		allProxies[name] = proxy
 	}
 	for _, p := range tunnel.Providers() {
@@ -98,121 +83,82 @@ func (m AllProxyMap) Delay(groupName string) string {
 	return res
 }
 
-func (m AllProxyMap) FinalProxy(startProxyName string) string {
-	type FinalProxyFun func(startProxyName string, visited map[string]bool) string
-	var findFinalProxy FinalProxyFun
-	findFinalProxy = func(startProxyName string, visited map[string]bool) string {
-		// 防止循环引用
-		if visited[startProxyName] {
+func (m AllProxyMap) FinalProxy(name string) string {
+	visited := make(map[string]bool)
+	for !visited[name] {
+		visited[name] = true
+		proxy := m[name]
+		if proxy == nil {
 			return ""
 		}
-		visited[startProxyName] = true
-
-		proxy, exists := m[startProxyName]
-		if !exists {
-			return ""
-		}
-
-		// 尝试将代理转换为ProxyGroup
-		group, ok := proxy.Adapter().(ProxyGroup)
+		group, ok := proxy.Adapter().(outboundgroup.ProxyGroup)
 		if !ok {
-			// 不是代理组,说明已经是最终节点
-			return startProxyName
+			return name
 		}
-
-		// 获取代理组信息
-		var info ProxyGroupInfo
-		b, err := group.MarshalJSON()
-		if err != nil {
-			return startProxyName
+		next := group.Now()
+		if next == "" {
+			return name
 		}
-
-		if err := json.Unmarshal(b, &info); err != nil {
-			return startProxyName
-		}
-
-		// 如果now为空或者不存在,返回当前节点
-		if info.Now == "" {
-			return startProxyName
-		}
-
-		// 递归查找now指向的节点
-		return findFinalProxy(info.Now, visited)
+		name = next
 	}
-
-	return findFinalProxy(startProxyName, make(map[string]bool))
+	return ""
 }
 
-func proxyGroupNames(groups []*ProxyGroupInfo) (map[string][]map[string]interface{}, map[string]string) {
-	groupAll := make(map[string][]map[string]interface{})
-	renameMap := make(map[string]string)
+type proxyName struct {
+	original string
+	display  string
+}
+
+func proxyGroupNames(groups []*ProxyGroupInfo) (map[string][]proxyName, map[string]string) {
+	groupAll := make(map[string][]proxyName, len(groups))
+	var maxGroupSize int
 	for _, group := range groups {
-		newAll, err := executeProxiesScript(group.All)
-		if err != nil {
-			MLog.Warn("清洗节点名失败, 使用原始节点名", "error", err)
-		}
-		groupAll[group.Name] = newAll
-		for _, proxy := range newAll {
-			renameMap[proxy["_originalName"].(string)] = proxy["name"].(string)
+		maxGroupSize = max(maxGroupSize, len(group.All))
+	}
+	renameMap := make(map[string]string, maxGroupSize)
+	for _, group := range groups {
+		names := executeProxiesScript(group.All)
+		groupAll[group.Name] = names
+		for _, name := range names {
+			renameMap[name.original] = name.display
 		}
 	}
 	return groupAll, renameMap
 }
 
-func executeProxiesScript(proxyNames []string) ([]map[string]interface{}, error) {
-	// 构建结果数组，初始为原始名称
-	var allProxies []map[string]interface{}
-	var needProxies []map[string]interface{}
-	var notNeedProxies []map[string]interface{}
-	for _, name := range proxyNames {
-		if len(name) <= 0 {
+func executeProxiesScript(names []string) []proxyName {
+	// 普通节点排在订阅节点之前。只有传给脚本的节点才需要构造 JS 对象。
+	result := make([]proxyName, 0, len(names))
+	for _, name := range names {
+		if name != "" && name[0] != '[' {
+			result = append(result, proxyName{original: name, display: name})
+		}
+	}
+	hasScripts := proxyProcessService != nil && proxyProcessService.GetScriptCount() > 0
+	var inputs []any
+	for _, name := range names {
+		if name == "" || name[0] != '[' {
 			continue
 		}
-		curr := map[string]interface{}{
-			"name":          name,
-			"_originalName": name,
+		if !hasScripts {
+			result = append(result, proxyName{original: name, display: name})
+			continue
 		}
-		if name[0] == '[' {
-			needProxies = append(needProxies, curr)
-		} else {
-			notNeedProxies = append(notNeedProxies, curr)
-		}
+		inputs = append(inputs, map[string]any{"name": name, "_originalName": name})
+	}
+	if len(inputs) == 0 {
+		return result
 	}
 
-	allProxies = append(allProxies, notNeedProxies...)
-	allProxies = append(allProxies, needProxies...)
-
-	// 如果没有需要清洗的节点，直接返回原始数组
-	if len(needProxies) == 0 {
-		return allProxies, nil
-	}
-
-	// 如果没有配置脚本,尝试使用旧的rename.js方式(向后兼容)
-	if proxyProcessService.GetScriptCount() == 0 {
-		return allProxies, nil
-	}
-
-	// 转换为interface{}数组
-	proxyInterfaces := make([]interface{}, len(needProxies))
-	for i, p := range needProxies {
-		proxyInterfaces[i] = p
-	}
-
-	// 使用新的处理服务
-	processedProxies, err := proxyProcessService.ProcessProxies(proxyInterfaces)
+	processed, err := proxyProcessService.ProcessProxies(inputs)
 	if err != nil {
 		MLog.Warn("处理代理节点失败, 使用原始节点名", "error", err)
-		return allProxies, nil
+		processed = inputs
 	}
-
-	// 合并处理后的节点和不需要处理的节点
-	var newAllProxies []map[string]interface{}
-	newAllProxies = append(newAllProxies, notNeedProxies...)
-
-	for _, proxy := range processedProxies {
-		if proxyMap, ok := proxy.(map[string]interface{}); ok {
-			newAllProxies = append(newAllProxies, proxyMap)
+	for _, item := range processed {
+		if fields, ok := item.(map[string]any); ok {
+			result = append(result, proxyName{original: fields["_originalName"].(string), display: fields["name"].(string)})
 		}
 	}
-	return newAllProxies, nil
+	return result
 }

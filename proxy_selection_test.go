@@ -40,7 +40,7 @@ func newSelectionTestCache(t *testing.T) *cachefile.CacheFile {
 	return cache
 }
 
-func newSelectionTestGroup(t *testing.T, kind, name, url string, children ...C.Proxy) C.Proxy {
+func newSelectionTestGroup(t testing.TB, kind, name, url string, children ...C.Proxy) C.Proxy {
 	t.Helper()
 	hc := provider.NewHealthCheck(children, url, 1000, 0, false, nil)
 	pd, err := provider.NewCompatibleProvider(name, children, hc)

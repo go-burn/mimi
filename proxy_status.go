@@ -47,7 +47,9 @@ func (p *ProxyStatusChecker) testConnectivity() bool {
 		client = &http.Client{
 			Timeout: 3 * time.Second,
 			Transport: &http.Transport{
-				Proxy: http.ProxyURL(proxyURLParsed),
+				// 每次探测独立创建 Transport，后续探测不会复用它的空闲连接。
+				Proxy:             http.ProxyURL(proxyURLParsed),
+				DisableKeepAlives: true,
 			},
 		}
 	}

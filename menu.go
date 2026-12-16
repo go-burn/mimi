@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/metacubex/mihomo/common/utils"
@@ -140,8 +141,10 @@ func commonMenu() {
 			dialog.SetMessage(fmt.Sprintf("更新完成: 成功 %d 个, 失败 %d 个", updated, failed))
 			dialog.Show()
 
-			// 刷新菜单以反映最新的代理列表
-			refreshMenu()
+			// Windows 和 macOS 在下次打开托盘时刷新，避免替换正在显示的菜单。
+			if runtime.GOOS == "linux" {
+				refreshMenu()
+			}
 		}()
 	})
 	menu.AddSeparator()
@@ -634,7 +637,9 @@ func toggleTunMode(enable bool) error {
 }
 
 func refreshMenu() {
-	// 构建菜单
+	// Clear 只移除顶层项。保留旧菜单树，等托盘切换后再递归释放子菜单和回调。
+	oldItems := application.NewMenu()
+	oldItems.Append(menu)
 	menu.Clear()
 	commonMenu()
 	tunMenu()
@@ -652,11 +657,11 @@ func refreshMenu() {
 	groupAll, renameMap := proxyGroupNames(groups)
 	for _, group := range groups {
 		newAll := groupAll[group.Name]
-		groupName := group.Name
+		groupName, groupAdapter := group.Name, group.ProxyAdapter
 		sub := menu.AddSubmenu(groupName + allProxies.Delay(groupName))
 
-		finalProxyName := allProxies.FinalProxy(group.Name)
-		if finalProxyName != "" && finalProxyName != group.Name {
+		finalProxyName := allProxies.FinalProxy(groupName)
+		if finalProxyName != "" && finalProxyName != groupName {
 			if rename, ok := renameMap[finalProxyName]; ok {
 				sub.Add(rename).SetEnabled(false)
 			}
@@ -669,27 +674,27 @@ func refreshMenu() {
 			// 解析期望的 HTTP 状态码范围
 			expectedStatus, err := utils.NewUnsignedRanges[uint16]("204")
 			if err != nil {
-				MLog.Error("解析期望状态码失败", "group", group.Name, "error", err)
+				MLog.Error("解析期望状态码失败", "group", groupName, "error", err)
 				return
 			}
 
-			MLog.Info("开始测试代理组延迟", "group", group.Name)
+			MLog.Info("开始测试代理组延迟", "group", groupName)
 			//调用代理组的 URLTest 方法
-			delayMap, err := group.URLTest(ctx, "https://www.google.com/generate_204", expectedStatus)
+			delayMap, err := groupAdapter.URLTest(ctx, "https://www.google.com/generate_204", expectedStatus)
 			if err != nil {
-				MLog.Error("测试失败", "group", group.Name, "error", err)
+				MLog.Error("测试失败", "group", groupName, "error", err)
 				return
 			}
-			MLog.Info("测试完成", "group", group.Name, "result", delayMap)
+			MLog.Info("测试完成", "group", groupName, "result", delayMap)
 		})
 
 		sub.AddSeparator()
 		for _, newProxy := range newAll {
-			displayName := newProxy["name"].(string)
-			proxyName := newProxy["_originalName"].(string)
+			displayName := newProxy.display
+			proxyName := newProxy.original
 			sub.AddRadio(displayName+allProxies.Delay(proxyName), proxyName == group.Now).OnClick(func(_ *application.Context) {
 				dialog := app.Dialog.Info()
-				if err := setProxySelection(group.ProxyAdapter, proxyName, cachefile.Cache()); err != nil {
+				if err := setProxySelection(groupAdapter, proxyName, cachefile.Cache()); err != nil {
 					dialog.SetMessage(fmt.Sprintf("切换代理失败: %s", err.Error()))
 					dialog.Show()
 					return
@@ -698,12 +703,8 @@ func refreshMenu() {
 		}
 	}
 	quitMenu()
-	menu.Update()
-
-	// Windows 下需要重新设置托盘菜单才能生效
-	if systemTray != nil {
-		systemTray.SetMenu(menu)
-	}
+	systemTray.SetMenu(menu)
+	application.InvokeSync(oldItems.Destroy)
 }
 
 // loadSelectedSubscription 从文件加载选中的订阅

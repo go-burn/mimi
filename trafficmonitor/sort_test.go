@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -122,7 +123,7 @@ func newSortingTestMonitor(t *testing.T) *Monitor {
 		{Minute: minute, Domain: "beta.example", NodeRegion: "直连", Route: RouteDirect, UploadBytes: 50, DownloadBytes: 450, ConnectionCount: 3},
 		{Minute: minute, Domain: "gamma.example", NodeRegion: "直连", Route: RouteDirect, UploadBytes: 300, DownloadBytes: 250, ConnectionCount: 9},
 	}
-	if err := database.upsertBuckets(context.Background(), buckets); err != nil {
+	if err := database.upsertBuckets(context.Background(), slices.Values(buckets)); err != nil {
 		t.Fatal(err)
 	}
 	return &Monitor{store: database}
