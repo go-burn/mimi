@@ -49,7 +49,7 @@ func (e *EditorOpener) openWithGUIEditorAsUser(filePath string) error {
 		if home, err := os.UserHomeDir(); err == nil {
 			appDirs = append(appDirs, filepath.Join(home, "Applications"))
 		}
-		for _, name := range []string{"Cursor", "Visual Studio Code", "Sublime Text", "CotEditor", "BBEdit", "Zed", "GoLand", "IntelliJ IDEA", "Atom"} {
+		for _, name := range []string{"Cursor", "Visual Studio Code", "Sublime Text", "winc", "CotEditor", "BBEdit", "Zed", "GoLand", "IntelliJ IDEA", "Atom"} {
 			for _, dir := range appDirs {
 				appPath := filepath.Join(dir, name+".app")
 				if info, err := os.Stat(appPath); err != nil || !info.IsDir() {

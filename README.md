@@ -113,8 +113,10 @@ const subscriptions = {
 #### 2️⃣ 应用配置
 
 1. **启动应用** - 系统托盘将显示 Mimi 图标
-2. **右键托盘图标** → `修改覆写` → 粘贴修改后的 `config.js` 内容
-3. **右键托盘图标** → `刷新配置` → 等待配置加载完成
+2. **右键托盘图标** → `配置管理` → `修改覆写` → 粘贴修改后的 `config.js` 内容并保存
+3. **右键托盘图标** → `配置管理` → `刷新配置` → 等待配置加载完成
+
+macOS 上，Mimi 依次尝试用 Cursor、VS Code、Sublime Text、Winc、CotEditor、BBEdit、Zed、GoLand、IntelliJ IDEA 和 Atom 打开 `config.js`。如果都无法打开，则使用系统的文本编辑（TextEdit）。
 
 ![使用示例](img.png)
 
