@@ -19,22 +19,83 @@ import (
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/rules"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 type domainFallback struct {
-	Domain   string        `yaml:"domain"`
-	Targets  []string      `yaml:"targets"`
-	Path     string        `yaml:"path"`
-	Status   int           `yaml:"expectedStatus"`
-	Interval int           `yaml:"interval"`
-	Timeout  int           `yaml:"timeout"`
-	Passive  passiveConfig `yaml:"passiveCheck"`
+	Domain   string           `yaml:"domain"`
+	Targets  []fallbackTarget `yaml:"targets"`
+	Path     string           `yaml:"path"`
+	Status   int              `yaml:"expectedStatus"`
+	Interval int              `yaml:"interval"`
+	Timeout  int              `yaml:"timeout"`
+	Passive  passiveConfig    `yaml:"passiveCheck"`
+}
+
+type fallbackTarget struct {
+	Target, Proxy string
+}
+
+func (t *fallbackTarget) UnmarshalYAML(decode func(any) error) error {
+	var value any
+	if err := decode(&value); err != nil {
+		return err
+	}
+	switch v := value.(type) {
+	case string:
+		t.Target = v
+	case map[string]any:
+		t.Target, _ = v["target"].(string)
+		t.Proxy, _ = v["proxy"].(string)
+		if len(v) == 2 && t.Target != "" && strings.TrimSpace(t.Proxy) != "" {
+			return nil
+		}
+		return fmt.Errorf("代理线路需要 target 和 proxy 两个非空字符串")
+	default:
+		return fmt.Errorf("线路必须是地址字符串或 {target, proxy} 对象")
+	}
+	return nil
 }
 
 type domainTarget struct {
 	*outbound.Direct
 	domain, target string
+	proxyName      string
+	fixed          C.Proxy
+	providers      []P.ProxyProvider
+}
+
+func isProxyNode(node C.Proxy) bool {
+	switch node.Type() {
+	case C.Direct, C.Compatible, C.Pass, C.PassRule, C.Reject, C.RejectDrop, C.Dns, C.Rematch:
+		return false
+	}
+	_, group := node.Adapter().(outboundgroup.ProxyGroup)
+	return !group
+}
+
+// 订阅在配置解析后才加载，且刷新时可能替换同名节点。
+func (p *domainTarget) outboundNode() C.ProxyAdapter {
+	if p.proxyName == "" {
+		return p.Direct
+	}
+	node := p.fixed
+	for _, provider := range p.providers {
+		for _, candidate := range provider.Proxies() {
+			if candidate.Name() == p.proxyName {
+				if node != nil {
+					return nil // 同名节点有歧义，跳过该线路。
+				}
+				node = candidate
+			}
+		}
+	}
+	if node == nil || !isProxyNode(node) {
+		return nil
+	}
+	return node
 }
 
 func (p *domainTarget) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error) {
@@ -46,7 +107,27 @@ func (p *domainTarget) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, 
 	if err := dst.SetRemoteAddress(net.JoinHostPort(p.target, "443")); err != nil {
 		return nil, err
 	}
-	return p.Direct.DialContext(ctx, dst)
+	node := p.outboundNode()
+	// Mihomo 并发启动订阅和首次健康检查，订阅还在加载时沿用本次探测的超时。
+	for node == nil && tunnel.Status() == tunnel.Inner {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+			node = p.outboundNode()
+		}
+	}
+	if node == nil {
+		return nil, fmt.Errorf("代理节点 %q 不可用或重名", p.proxyName)
+	}
+	conn, err := node.DialContext(ctx, dst)
+	if err != nil {
+		return nil, err
+	}
+	if p.proxyName != "" {
+		conn.AppendToChains(p)
+	}
+	return conn, nil
 }
 
 var fallbackHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
@@ -82,6 +163,9 @@ func (p *stableTarget) URLTest(ctx context.Context, rawURL string, status utils.
 func (p *stableTarget) AliveForTestUrl(rawURL string) bool {
 	if rawURL != p.probe {
 		return p.Proxy.AliveForTestUrl(rawURL)
+	}
+	if route, ok := p.Adapter().(*domainTarget); ok && route.outboundNode() == nil {
+		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -139,21 +223,39 @@ func (g domainFallback) install(cfg *config.Config) error {
 
 	// 独立构造出站，避免被订阅的 include-all 分组用来转发其他流量。
 	probe := "https://" + domain + g.Path
+	var providers []P.ProxyProvider
+	for _, provider := range cfg.Providers {
+		if provider.VehicleType() != P.Compatible {
+			providers = append(providers, provider)
+		}
+	}
 	nodes := map[string]C.Proxy{"COMPATIBLE": cfg.Proxies["COMPATIBLE"]}
 	var order []string
-	for _, target := range g.Targets {
-		target = strings.ToLower(target)
+	for _, route := range g.Targets {
+		target := strings.ToLower(route.Target)
 		_, ipErr := netip.ParseAddr(target)
 		if ipErr != nil && (!fallbackHost.MatchString(target) || len(target) > 253) {
 			return fmt.Errorf("无效线路地址 %q", target)
 		}
 		label := domain + " → " + target
+		if route.Proxy != "" {
+			label = domain + " → " + route.Proxy + " → " + target
+		}
 		if nodes[label] != nil || cfg.Proxies[label] != nil {
 			return fmt.Errorf("重复线路 %q", target)
 		}
 		direct := outbound.NewDirectWithOption(outbound.DirectOption{Name: label})
-		node := &stableTarget{Proxy: adapter.NewProxy(&domainTarget{direct, domain, target}), probe: probe, alive: true}
-		if g.Passive.Enabled {
+		dest := &domainTarget{Direct: direct, domain: domain, target: target, proxyName: route.Proxy}
+		if route.Proxy != "" {
+			dest.fixed = cfg.Proxies[route.Proxy]
+			dest.providers = providers
+			if dest.fixed != nil && !isProxyNode(dest.fixed) {
+				return fmt.Errorf("请指定具体代理节点，不能使用 %q", route.Proxy)
+			}
+		}
+		node := &stableTarget{Proxy: adapter.NewProxy(dest), probe: probe, alive: true}
+		// 代理可能复用底层连接，不能把共享隧道的重传归给某条业务线路。
+		if g.Passive.Enabled && route.Proxy == "" {
 			node.passive = &passiveMonitor{passiveConfig: g.Passive, sockets: make(map[*net.TCPConn]tcpBytes)}
 		}
 		nodes[label] = node
