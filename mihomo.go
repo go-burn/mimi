@@ -64,6 +64,12 @@ func Parse(configBytes []byte, options ...hub.Option) (*config.Config, error) {
 		return nil, err
 	}
 
+	if bytes.Contains(configBytes, []byte("domainFallback")) {
+		if err := addDomainFallbacks(cfg, configBytes); err != nil {
+			return nil, err
+		}
+	}
+
 	for _, option := range options {
 		option(cfg)
 	}

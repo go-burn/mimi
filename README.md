@@ -172,6 +172,43 @@ function main(params) {
 
 完整配置示例请参考项目根目录的 `config.js` 文件。
 
+#### 可选的 HTTPS 域名故障转移
+
+在 `main(params)` 返回前设置 `params.domainFallback`，保存后从 Mimi 托盘重新加载配置。删除这段设置并重新加载可恢复原有路由。
+
+```js
+params.domainFallback = [{
+    domain: "api.example.com",
+    targets: ["edge.example.net", "api.example.com", "192.0.2.10"],
+    path: "/v1/models",
+    expectedStatus: 401,
+    interval: 30,
+    timeout: 5000,
+    passiveCheck: {
+        enabled: true,
+        interval: 5,
+        minBytes: 262144,
+        maxRetransmitRate: 0.05,
+        failThreshold: 3,
+        cooldown: 120,
+    },
+}];
+```
+
+规则模式下，Mimi 在普通规则之前匹配指定域名的 TCP 443 新连接。它按顺序直接拨号到候选域名或 IP，保留客户端原始 TLS 握手。将原域名列为候选时使用正常 DNS 解析。每条线路都应能为原域名提供有效证书。
+
+Mimi 默认每 30 秒发起一次不带凭据的 HTTPS HEAD 检查，超时 5000 毫秒，默认检查 `/` 并期待 200。示例中的接口未登录时应返回 401。连续三次失败后跳过该线路，连续三次成功后恢复优先级。全部不可用时 Mihomo 会尝试第一条线路。已有连接不会迁移或自动重放。可在控制器查看 `fallback:api.example.com` 的 `now` 字段。
+
+**被动监测**默认关闭。设置 `passiveCheck.enabled: true` 后，其余字段省略时采用示例中的默认值。每条线路分别汇总业务连接的 TCP 发送和重传字节增量，短连接关闭前也采样，主动探测不参与统计。不会额外上传测试数据。
+
+- 每 `interval` 秒评估一次。发送量低于 `minBytes` 的窗口跳过，不增加也不清空计数。
+- 连续 `failThreshold` 个有效窗口的重传字节占发送字节的比例超过 `maxRetransmitRate` 时，Mimi 记录告警并将该线路降级 `cooldown` 秒。有效窗口达标会清零连续异常次数。
+- 冷却期间主动探测继续运行。冷却结束且主动检查正常时，该线路按原优先级重新参与新连接选路。
+
+此指标只反映本机到线路入口的上行 TCP 重传，无法直接测出下行丢包或 CDN 回源质量。系统不提供计数时保留主动检测。删除 `passiveCheck` 或将 `enabled` 改为 `false` 后重新加载即可关闭。
+
+#### 订阅请求头
+
 Mimi 在执行 `config.js` 后，会为 HTTP 类型的 `proxy-providers` 补上 `User-Agent`，格式为 `mihomo/<内核版本>`，例如 `mihomo/1.19.35`。版本随内置 Mihomo 更新。若已设置订阅的 `header["User-Agent"]` 或全局 `global-ua`，Mimi 会保留你的设置。已有脚本若写死了版本号，删除对应的 `User-Agent` 即可使用默认值。
 
 </details>
