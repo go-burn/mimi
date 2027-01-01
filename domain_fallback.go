@@ -32,6 +32,7 @@ type domainFallback struct {
 	Interval int              `yaml:"interval"`
 	Timeout  int              `yaml:"timeout"`
 	Passive  passiveConfig    `yaml:"passiveCheck"`
+	Codex    codexConfig      `yaml:"codexCheck"`
 }
 
 type fallbackTarget struct {
@@ -135,11 +136,14 @@ var fallbackHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-
 // 只在探测完成时计数，避免一次网络抖动或多次选路查询触发切换。
 type stableTarget struct {
 	C.Proxy
-	probe   string
-	mu      sync.Mutex
-	alive   bool
-	changes int
-	passive *passiveMonitor
+	probe      string
+	mu         sync.Mutex
+	alive      bool
+	changes    int
+	passive    *passiveMonitor
+	codex      *codexMonitor
+	server     string
+	codexUntil time.Time
 }
 
 func (p *stableTarget) URLTest(ctx context.Context, rawURL string, status utils.IntRanges[uint16]) (uint16, error) {
@@ -169,7 +173,8 @@ func (p *stableTarget) AliveForTestUrl(rawURL string) bool {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.alive && (p.passive == nil || !time.Now().Before(p.passive.until))
+	now := time.Now()
+	return p.alive && !now.Before(p.codexUntil) && (p.passive == nil || !now.Before(p.passive.until))
 }
 
 func addDomainFallbacks(cfg *config.Config, data []byte) error {
@@ -221,6 +226,11 @@ func (g domainFallback) install(cfg *config.Config) error {
 		}
 	}
 
+	monitor, err := g.Codex.prepare(domain, len(g.Targets))
+	if err != nil {
+		return err
+	}
+
 	// 独立构造出站，避免被订阅的 include-all 分组用来转发其他流量。
 	probe := "https://" + domain + g.Path
 	var providers []P.ProxyProvider
@@ -231,7 +241,7 @@ func (g domainFallback) install(cfg *config.Config) error {
 	}
 	nodes := map[string]C.Proxy{"COMPATIBLE": cfg.Proxies["COMPATIBLE"]}
 	var order []string
-	for _, route := range g.Targets {
+	for i, route := range g.Targets {
 		target := strings.ToLower(route.Target)
 		_, ipErr := netip.ParseAddr(target)
 		if ipErr != nil && (!fallbackHost.MatchString(target) || len(target) > 253) {
@@ -254,6 +264,9 @@ func (g domainFallback) install(cfg *config.Config) error {
 			}
 		}
 		node := &stableTarget{Proxy: adapter.NewProxy(dest), probe: probe, alive: true}
+		if monitor != nil {
+			node.codex, node.server = monitor, g.Codex.Servers[i]
+		}
 		// 代理可能复用底层连接，不能把共享隧道的重传归给某条业务线路。
 		if g.Passive.Enabled && route.Proxy == "" {
 			node.passive = &passiveMonitor{passiveConfig: g.Passive, sockets: make(map[*net.TCPConn]tcpBytes)}

@@ -217,6 +217,24 @@ Mimi 默认每 30 秒发起一次不带凭据的 HTTPS HEAD 检查，超时 5000
 
 此指标只反映本机到线路入口的上行 TCP 重传，无法直接测出下行丢包或 CDN 回源质量。系统不提供计数时保留主动检测。删除 `passiveCheck` 或将 `enabled` 改为 `false` 后重新加载即可关闭。
 
+#### 可选的 Codex 网关错误监测
+
+小型 HEAD 请求可能持续正常，但实际的 Responses 请求在 CDN 回源时失败。此时可在单个 `domainFallback` 对象中添加 `codexCheck`。以下是四条线路的示例，`servers` 与 `targets` 一一对应。
+
+```js
+codexCheck: {
+    enabled: true,
+    baseURL: "https://api.example.com/v1",
+    servers: ["ESA", "cloudflare", "openresty", ""],
+    cooldown: 300,
+},
+```
+
+- `baseURL` 填 Codex 当前提供商实际使用的 `base_url`，不含末尾的 `/responses`。通过本机转发时填专属于该域名的本机 HTTP 路由。路由变化后需要同步修改。不要包含密钥、查询参数或片段。
+- `servers` 填能识别各条线路的 HTTP `Server` 响应头，忽略大小写。无法判别时填空字符串跳过该线路。Mimi 用最近一次成功业务拨号的线路和响应头联合判断，不能精确关联并发的每个请求。多条线路共用同一响应头时，旧连接的延迟响应仍有误判风险。
+- 启用后每 2 秒只读查询 `~/.codex/logs_2.sqlite`，只匹配本轮使用该线路以来、最近 120 秒内的 `POST /responses`。出现两次 502、503、504 或 521–524 即冷却该线路，期间穿插的成功请求不清零。429、无响应头的断流和非匹配路由不计入。默认冷却 300 秒，允许 1～86400 秒。新连接继续按原优先级选择，旧连接不迁移。
+- 不解密 TLS，不记录请求正文或路由。依赖 Codex 当前的日志文件、表结构和 DEBUG 响应头格式，日志缺失或格式变化可能导致不触发。原主动检查和 TCP 监测独立运行。默认关闭，移除 `codexCheck` 或设为 `enabled: false` 后重新加载即可停用。
+
 #### 订阅请求头
 
 Mimi 在执行 `config.js` 后，会为 HTTP 类型的 `proxy-providers` 补上 `User-Agent`，格式为 `mihomo/<内核版本>`，例如 `mihomo/1.19.35`。版本随内置 Mihomo 更新。若已设置订阅的 `header["User-Agent"]` 或全局 `global-ua`，Mimi 会保留你的设置。已有脚本若写死了版本号，删除对应的 `User-Agent` 即可使用默认值。

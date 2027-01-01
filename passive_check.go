@@ -63,6 +63,9 @@ type passiveMonitor struct {
 func (p *stableTarget) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error) {
 	// 主动探测由内层 Proxy.URLTest 拨号，不经过这里。
 	conn, err := p.Proxy.DialContext(ctx, m)
+	if err == nil && p.codex != nil {
+		p.codex.use(p, time.Now())
+	}
 	if err != nil || p.passive == nil {
 		return conn, err
 	}

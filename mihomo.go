@@ -80,6 +80,7 @@ func Parse(configBytes []byte, options ...hub.Option) (*config.Config, error) {
 		repairProxySelectionCache(cfg.Proxies, cachefile.Cache())
 	}
 	hub.ApplyConfig(cfg)
+	setCodexChecks(cfg)
 	return cfg, nil
 }
 
@@ -107,6 +108,7 @@ func apply() {
 }
 
 func shutdown() {
+	setCodexChecks(nil)
 	if err := stopTrafficMonitor(); err != nil && MLog != nil {
 		MLog.Warn("关闭流量统计失败", "error", err)
 	}
